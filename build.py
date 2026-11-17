@@ -174,11 +174,16 @@ def compile_assets(config, js_path, css_path, dist_dir):
     with open(os.path.join(dist_dir, 'js.js'), 'w') as fp:
         fp.write(js)
     with open(os.path.join(dist_dir, 'css.css'), 'w') as fp:
-        fp.write(css)    
+        fp.write(css)
 
-def compile_ghost_data(coastal_grids_file, geometries_file, empty_records_file, dist_dir):
+def compile_ghost_data(coastal_sites_file, geometries_file, empty_records_file, dist_dir):
 
-    marea_grids = get_all_marea_grids_geojson(coastal_grids_file)
+    coastal_sites = []
+    with open(coastal_sites_file, 'r') as fp:
+        for l in fp.readlines():
+            eamena_id = l.split(',')[0].strip()
+            if 'EAMENA' in eamena_id:
+                coastal_sites.append(eamena_id)
     geom = get_site_geometries(geometries_file)
     dist_data = os.path.join(dist_dir, 'data')
     features = []
@@ -196,7 +201,7 @@ def compile_ghost_data(coastal_grids_file, geometries_file, empty_records_file, 
             grid_url = "https://database.eamena.org/report/{}".format(id)
             if not id in geom:
                 continue
-            if not grid_id in marea_grids:
+            if not eamena_id in coastal_sites:
                 continue
             features = features + flatten_features(geom[id], {
                     "name": eamena_id,
@@ -205,12 +210,32 @@ def compile_ghost_data(coastal_grids_file, geometries_file, empty_records_file, 
     with open(os.path.join(dist_data, 'ghost_points.json'), 'w') as fp:
         fp.write(json.dumps({"type": "FeatureCollection", "features": features}))
 
-def compile_grids_data(grids_file, coastal_grids_file, geometries_file, summary_file, disturbances_file, dist_dir):
+def compile_grids_data(grids_file, coastal_grids_file, geometries_file, summary_file, disturbances_file, siteless_grids_file, non_check_grids_file, dist_dir):
 
     marea_grids = get_all_marea_grids_geojson(coastal_grids_file)
     geom = get_grid_geometries(grids_file)
     with open(disturbances_file, 'r') as fp:
         disturbances_data = json.load(fp)
+    siteless_grids = []
+    non_check_grids = []
+    with open(siteless_grids_file, 'r') as fp:
+        for grid_id_r in fp.readlines():
+            grid_id = grid_id_r.strip().upper()
+            if len(grid_id) == 0:
+                continue
+            if grid_id in siteless_grids:
+                continue
+            siteless_grids.append(grid_id)
+    with open(non_check_grids_file, 'r') as fp:
+        for grid_id_r in fp.readlines():
+            grid_id = grid_id_r.strip().upper()
+            if len(grid_id) == 0:
+                continue
+            if grid_id in siteless_grids:
+                continue
+            if grid_id in non_check_grids:
+                continue
+            non_check_grids.append(grid_id)
     item_geom = get_site_geometries(geometries_file)
     dist_data = os.path.join(dist_dir, 'data')
     os.makedirs(dist_data, exist_ok=True)
@@ -272,6 +297,20 @@ def compile_grids_data(grids_file, coastal_grids_file, geometries_file, summary_
         table_data = sorted([[str(k), int(v)] for k, v in data[grid_id]['properties']['disturbances'].items()], key=lambda x: x[1])
         table_html = ''.join(["<tr><th>{}</th><td>{}</td></tr>".format(x[0], x[1]) for x in table_data])
         data[grid_id]['properties']['html'] = "<table>{}</table>".format(table_html)
+    for grid_id in siteless_grids:
+        if grid_id in data:
+            continue
+        grid_url = "https://marea-project.github.io/eamena-stats/{}.html".format(grid_id)
+        data[grid_id] = {
+            "type": "Feature",
+            "properties": {
+                "name": grid_id,
+                "url": grid_url,
+                "sites": [],
+                "disturbances": {}
+            },
+            "geometry": geom[grid_id]
+        }
     with open(os.path.join(dist_data, 'grids.json'), 'w') as fp:
         fp.write(json.dumps(list(data.values())))
     for k, v in data.items():
@@ -295,6 +334,10 @@ def compile_grids_data(grids_file, coastal_grids_file, geometries_file, summary_
         if grid_id not in geom:
             continue
         if grid_id in data:
+            continue
+        if grid_id in siteless_grids:
+            continue
+        if grid_id in non_check_grids:
             continue
         grid_file = os.path.join(dist_data, grid_id + '.json')
         if os.path.exists(grid_file):
@@ -339,10 +382,13 @@ def main(operation='all'):
     grids_file = os.path.join(data_dir, 'eamena_grids.kml')
     marea_grids_file = os.path.join(data_dir, 'marea_all_grids.kml')
     coastal_grids_file = os.path.join(data_dir, 'coastal_grids.json')
+    coastal_sites_file = os.path.join(data_dir, 'coastal_sites.csv')
     geometries_file = os.path.join(data_dir, 'geometries.csv')
     disturbances_file = os.path.join(data_dir, 'disturbances.json')
     summary_file = os.path.join(data_dir, 'summary.json')
     empty_records_file = os.path.join(data_dir, 'eamena_empty_records.csv')
+    siteless_grids_file = os.path.join(data_dir, 'siteless_grids.csv')
+    non_check_grids_file = os.path.join(data_dir, 'non_check_grids.csv')
 
     with open(config_file, 'r') as fp:
         config = json.load(fp)
@@ -350,12 +396,12 @@ def main(operation='all'):
     os.makedirs(dist_dir, exist_ok=True)
 
     if operation in ['all']:
-        compile_ghost_data(coastal_grids_file, geometries_file, empty_records_file, dist_dir)
+        compile_ghost_data(coastal_sites_file, geometries_file, empty_records_file, dist_dir)
     if operation in ['all', 'build']:
         compile_assets(config, js_path, css_path, dist_dir)
         copy_static_files(static_path, dist_dir)
     if operation in ['all']:
-        compile_grids_data(grids_file, coastal_grids_file, geometries_file, summary_file, disturbances_file, dist_dir)
+        compile_grids_data(grids_file, coastal_grids_file, geometries_file, summary_file, disturbances_file, siteless_grids_file, non_check_grids_file, dist_dir)
 
 if __name__ == "__main__":
 
